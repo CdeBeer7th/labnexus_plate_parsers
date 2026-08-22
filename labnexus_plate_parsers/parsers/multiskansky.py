@@ -397,7 +397,10 @@ def parse_multiskan_file(path, file_name) -> UnifiedPlateReaderOutput:
     # series' `domain` IS the well's own true time axis - no shared-axis
     # compromise, and no offset information silently discarded.
     groups: list[MeasurementGroup] = []
-    for well_id, values, times in zip(wells, value_cols, time_cols):
+    # strict=False preserves the pre-extraction behaviour: a sheet whose value
+    # and time blocks disagree on well count is truncated to the shorter one
+    # rather than raising.
+    for well_id, values, times in zip(wells, value_cols, time_cols, strict=False):
         role = (
             SampleRole.SAMPLE if well_id in plate_marked_wells else SampleRole.UNKNOWN
         )

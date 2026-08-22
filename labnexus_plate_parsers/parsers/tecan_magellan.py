@@ -321,10 +321,7 @@ def _parse_long(rows: list[Row], file_name: str) -> UnifiedPlateReaderOutput:
 
 def _is_grid_format(rows: list[Row]) -> bool:
     """Grid format has a '<>' column-header row; long format has 'Well positions'."""
-    for row in rows[:25]:
-        if row[0] == "<>":
-            return True
-    return False
+    return any(row[0] == "<>" for row in rows[:25])
 
 
 def _parse_grid_data_block(rows: list[Row]) -> dict[str, Any]:

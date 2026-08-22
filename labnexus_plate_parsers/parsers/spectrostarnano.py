@@ -355,12 +355,11 @@ def _infer_geometry(
             observed_rows = max(observed_rows, ord(m.group(1).upper()) - ord("A") + 1)
             observed_cols = max(observed_cols, int(m.group(2)))
 
-    if well_count in _STANDARD_PLATES:
-        rows, cols = _STANDARD_PLATES[well_count]
-    else:
-        # no standard match: fall back to the observed extent so we still
-        # report *something*, and let the mismatch surface below.
-        rows, cols = (observed_rows or None), (observed_cols or None)
+    # No standard match: fall back to the observed extent so we still report
+    # *something*, and let the mismatch surface below.
+    rows, cols = _STANDARD_PLATES.get(
+        well_count, ((observed_rows or None), (observed_cols or None))
+    )
 
     mismatch = None
     if rows and cols and (observed_rows > rows or observed_cols > cols):
