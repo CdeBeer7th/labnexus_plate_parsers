@@ -428,6 +428,31 @@ def parse_multiskan_file(path, file_name) -> UnifiedPlateReaderOutput:
             "probably reworked by hand); readings were taken from the untouched "
             "'Raw data <wavelength> nm' sheet(s) instead"
         )
+        # Machine-readable flag: the workbook is no longer the file the
+        # instrument wrote. Readings are recoverable from the raw sheet, but
+        # anything that existed only in the reworked sheet (SkanIt's per-well
+        # time block, its 'Time base' row) is gone, and nothing in the file says
+        # who changed what. Consumers surface this as broken provenance.
+        metadata.custom_info["provenance"] = {
+            "status": "hand_edited",
+            "edited_sheets": (
+                ["Absorbance results"] if results_ws is not None else []
+            ),
+            "missing_sheets": [
+                name
+                for name in ("Absorbance results", "Plate layout", "Run log")
+                if name not in wb.sheetnames
+            ],
+            "evidence": (
+                "results sheet lacks SkanIt's 'Reading' value block and "
+                "'Reading / Times [s]' axis block"
+                if results_ws is not None
+                else "results sheet missing"
+            ),
+            "data_recovered_from": [
+                name for name in wb.sheetnames if _RAW_SHEET.match(name.strip())
+            ],
+        }
         raw_groups: list[MeasurementGroup] = []
         for wavelength, wells_data in raw_sheets:
             control = DeviceControl(
