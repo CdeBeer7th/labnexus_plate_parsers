@@ -223,14 +223,96 @@ def _read_run_log_temperature(
     return start_time, elapsed
 
 
+_RAW_SHEET = re.compile(r"^Raw data\s+([\d.]+)\s*nm$", re.IGNORECASE)
+
+
+def _read_raw_data_sheets(
+    wb: Any,
+) -> list[tuple[float, dict[str, tuple[list[float], list[float | None]]]]]:
+    """Read every 'Raw data <wavelength> nm' sheet.
+
+    SkanIt writes the same readings twice: the wide 'Absorbance results' table
+    and a long-format 'Raw data <wavelength> nm' sheet with one row per
+    (well, reading)::
+
+        Well | Wavelength(s) [nm] | Raw absorbance | Measurement time(s)
+
+    Users routinely rework the wide sheet by hand (replacing it with a tidy
+    ``Time_min | A10 | B10 ...`` table for their own notebooks), while the raw
+    sheet is left alone. It is therefore the fallback source when the wide
+    sheet no longer has SkanIt's block layout.
+
+    Returns:
+        ``[(wavelength_nm, {well: (times_s, values)}), ...]`` in sheet order,
+        wells in first-appearance order. Sheets without the expected header are
+        skipped.
+    """
+    out: list[tuple[float, dict[str, tuple[list[float], list[float | None]]]]] = []
+    for name in wb.sheetnames:
+        match = _RAW_SHEET.match(name.strip())
+        if match is None:
+            continue
+        ws = wb[name]
+        header_found = False
+        columns: dict[str, int] = {}
+        wells: dict[str, tuple[list[float], list[float | None]]] = {}
+        for row in ws.iter_rows(values_only=True):
+            cells = list(row)
+            if not header_found:
+                labels = [str(c).strip() if c is not None else "" for c in cells]
+                if "Well" in labels:
+                    for index, label in enumerate(labels):
+                        lowered = label.lower()
+                        if lowered == "well":
+                            columns["well"] = index
+                        elif "absorbance" in lowered:
+                            columns["value"] = index
+                        elif lowered.startswith("measurement time"):
+                            columns["time"] = index
+                    header_found = {"well", "value", "time"} <= set(columns)
+                continue
+            well = cells[columns["well"]] if columns["well"] < len(cells) else None
+            time = cells[columns["time"]] if columns["time"] < len(cells) else None
+            if well is None or time is None:
+                continue
+            try:
+                elapsed = float(time)
+            except (TypeError, ValueError):
+                continue
+            value = cells[columns["value"]] if columns["value"] < len(cells) else None
+            try:
+                reading: float | None = float(value) if value is not None else None
+            except (TypeError, ValueError):
+                reading = None
+            times, values = wells.setdefault(_norm_well(well), ([], []))
+            times.append(elapsed)
+            values.append(reading)
+        if header_found and wells:
+            out.append((float(match.group(1)), wells))
+    return out
+
+
+def _has_wide_blocks(ws: Worksheet) -> bool:
+    """Whether 'Absorbance results' still has SkanIt's value + time blocks."""
+    return len(_find_wavelength_blocks(ws)) >= 2
+
+
 def parse_multiskan_file(path, file_name) -> UnifiedPlateReaderOutput:
     wb = openpyxl.load_workbook(path, data_only=True)
 
     info = _kv_sheet_to_dict(wb["General information"], key_col=3, val_col=4)
-    plate_marked_wells, plate_layout_rows, plate_layout_columns = _read_plate_layout(
-        wb["Plate layout"]
-    )
-    run_start, temp_samples = _read_run_log_temperature(wb["Run log"])
+    # 'Plate layout' and 'Run log' are context, not data: a hand-trimmed
+    # workbook without them still carries every reading.
+    if "Plate layout" in wb.sheetnames:
+        plate_marked_wells, plate_layout_rows, plate_layout_columns = (
+            _read_plate_layout(wb["Plate layout"])
+        )
+    else:
+        plate_marked_wells, plate_layout_rows, plate_layout_columns = set(), 0, 0
+    if "Run log" in wb.sheetnames:
+        run_start, temp_samples = _read_run_log_temperature(wb["Run log"])
+    else:
+        run_start, temp_samples = None, []
 
     # ---- metadata -------------------------------------------------------
     exec_time_serial = info.get("Execution time")
@@ -326,14 +408,65 @@ def parse_multiskan_file(path, file_name) -> UnifiedPlateReaderOutput:
         },
     )
 
-    # ---- measurement group(s) from "Absorbance results" -----------------
-    results_ws = wb["Absorbance results"]
-    blocks = _find_wavelength_blocks(results_ws)
-    if len(blocks) < 2:
-        raise ValueError(
-            "expected a value block followed by a 'Reading / Times [s]' axis "
-            "block in 'Absorbance results'"
+    set_temperature = (
+        Quantity(value=set_temp_value, unit="C") if set_temp_value is not None else None
+    )
+    results_ws = (
+        wb["Absorbance results"] if "Absorbance results" in wb.sheetnames else None
+    )
+    if results_ws is None or not _has_wide_blocks(results_ws):
+        raw_sheets = _read_raw_data_sheets(wb)
+        if not raw_sheets:
+            raise ValueError(
+                "expected a value block followed by a 'Reading / Times [s]' axis "
+                "block in 'Absorbance results', or a 'Raw data <wavelength> nm' "
+                "sheet to fall back on"
+            )
+        metadata.custom_info["data_source_sheet"] = "raw data (fallback)"
+        metadata.custom_info["data_source_note"] = (
+            "'Absorbance results' does not have SkanIt's block layout (it was "
+            "probably reworked by hand); readings were taken from the untouched "
+            "'Raw data <wavelength> nm' sheet(s) instead"
         )
+        raw_groups: list[MeasurementGroup] = []
+        for wavelength, wells_data in raw_sheets:
+            control = DeviceControl(
+                measurement_type=MeasurementType.ULTRAVIOLET_ABSORBANCE,
+                detector_wavelength=Quantity(value=wavelength, unit="nm"),
+                compartment_temperature=set_temperature,
+            )
+            for well_id, (times, values) in wells_data.items():
+                order = sorted(range(len(times)), key=times.__getitem__)
+                role = (
+                    SampleRole.SAMPLE
+                    if not plate_marked_wells or well_id in plate_marked_wells
+                    else SampleRole.UNKNOWN
+                )
+                raw_groups.append(
+                    MeasurementGroup(
+                        device_control=control,
+                        measure_unit="AU",
+                        domain=Domain(
+                            name="elapsed time",
+                            unit="s",
+                            values=[times[i] for i in order],
+                        ),
+                        series=[
+                            Series(
+                                location=well_id,
+                                values=[values[i] for i in order],
+                                sample_role=role,
+                            )
+                        ],
+                        plate_well_count=well_count,
+                        measurement_time=measurement_time,
+                    )
+                )
+        raw_groups.extend(_temperature_groups(temp_samples, measurement_time))
+        return UnifiedPlateReaderOutput(metadata=metadata, measurement_groups=raw_groups)
+
+    # ---- measurement group(s) from "Absorbance results" -----------------
+    blocks = _find_wavelength_blocks(results_ws)
     value_header_row, value_data_start, wells = blocks[0]
     time_header_row, time_data_start, time_wells = blocks[1]
     # the time block's header row is literally "Times [s]" repeated per column
@@ -416,22 +549,30 @@ def parse_multiskan_file(path, file_name) -> UnifiedPlateReaderOutput:
             )
         )
 
-    # Temperature group — run log has its own time axis (22 pts) that does not
-    # coincide with the absorbance domain (101 pts), so it gets its own group
-    # rather than an AuxiliarySeries forced onto a mismatched domain.
-    if temp_samples:
-        temp_times = [t for t, _ in temp_samples]
-        temp_values: list[float | None] = [v for _, v in temp_samples]
-        groups.append(
-            MeasurementGroup(
-                device_control=DeviceControl(
-                    measurement_type=MeasurementType.TEMPERATURE
-                ),
-                measure_unit="C",
-                domain=Domain(name="elapsed time", unit="s", values=temp_times),
-                series=[Series(location="instrument", values=temp_values)],
-                measurement_time=measurement_time,
-            )
-        )
-
+    groups.extend(_temperature_groups(temp_samples, measurement_time))
     return UnifiedPlateReaderOutput(metadata=metadata, measurement_groups=groups)
+
+
+def _temperature_groups(
+    temp_samples: list[tuple[float, float]],
+    measurement_time: dt.datetime | None,
+) -> list[MeasurementGroup]:
+    """The run-log temperature trace as its own group.
+
+    The run log has its own time axis (22 pts) that does not coincide with the
+    absorbance domain (101 pts), so it gets its own group rather than an
+    AuxiliarySeries forced onto a mismatched domain.
+    """
+    if not temp_samples:
+        return []
+    temp_times = [t for t, _ in temp_samples]
+    temp_values: list[float | None] = [v for _, v in temp_samples]
+    return [
+        MeasurementGroup(
+            device_control=DeviceControl(measurement_type=MeasurementType.TEMPERATURE),
+            measure_unit="C",
+            domain=Domain(name="elapsed time", unit="s", values=temp_times),
+            series=[Series(location="instrument", values=temp_values)],
+            measurement_time=measurement_time,
+        )
+    ]
