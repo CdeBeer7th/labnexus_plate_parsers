@@ -118,3 +118,16 @@ def test_real_reworked_export_matches_students_table():
         # The raw sheet keeps the real per-well scan offset; the table is nominal.
         nominal = [row[0] * 60 for row in rows[1:] if row[0] is not None]
         assert all(-1e-6 <= t - n < 6 for t, n in zip(times, nominal, strict=False))
+
+
+def test_hand_edit_is_flagged_as_broken_provenance():
+    output = parse(SpectrometerModel.multiSkanSkyHigh, _reworked(), "reworked.xlsx")
+    provenance = output.metadata.custom_info["provenance"]
+    assert provenance["status"] == "hand_edited"
+    assert provenance["edited_sheets"] == ["Absorbance results"]
+    assert provenance["data_recovered_from"] == ["Raw data 340 nm"]
+
+
+def test_untouched_export_has_no_provenance_flag():
+    output = parse(SpectrometerModel.multiSkanSkyHigh, FIXTURE.read_bytes(), FIXTURE.name)
+    assert "provenance" not in output.metadata.custom_info

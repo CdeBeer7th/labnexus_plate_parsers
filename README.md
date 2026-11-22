@@ -42,6 +42,24 @@ instrument, and `UnknownModel` for an unrecognised model string.
 | Molecular Devices SpectraMax 190 | txt | SoftMax Pro |
 | ThermoFischer Multiskan Spectrum 1500 | txt | SkanIt |
 
+## Hand-edited exports
+
+A parser reads the file the instrument wrote. When a user has reworked that
+file (the Multiskan Sky case: the wide `Absorbance results` sheet replaced by a
+hand-made `Time_min | A10 | ...` table), the Multiskan parser recovers the
+readings from the untouched `Raw data <wavelength> nm` sheet and records the
+interference in `metadata.custom_info["provenance"]`:
+
+```json
+{"status": "hand_edited", "edited_sheets": ["Absorbance results"],
+ "missing_sheets": [], "evidence": "...", "data_recovered_from": ["Raw data 340 nm"]}
+```
+
+The readings are intact, but the file is no longer a primary record: whatever
+existed only in the reworked sheet is lost and nothing says who changed what.
+Consumers should show this to users rather than treat the file as raw data.
+Untouched exports carry no `provenance` key.
+
 ## Schema
 
 `UnifiedPlateReaderOutput` is columnar: shared acquisition settings and the
