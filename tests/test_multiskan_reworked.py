@@ -95,3 +95,26 @@ def test_no_usable_sheet_still_refuses():
     wb.save(buffer)
     with pytest.raises(ValueError, match="Raw data"):
         parse(SpectrometerModel.multiSkanSkyHigh, buffer.getvalue(), "broken.xlsx")
+
+
+#: A real reworked export from the Wessels (2025) thesis repository
+#: (github.com/Francel12-w/Francel-MSc-Thesis, CoaBC/PPCS, Run1 CTP 1 mM), same
+#: instrument serial as ``multiskansky.xlsx``. Its 'Absorbance results' sheet is
+#: the student's own Time_min table; the raw-data sheet is untouched.
+WESSELS = Path(__file__).parent / "fixtures" / "multiskansky_reworked_wessels.xlsx"
+
+
+def test_real_reworked_export_matches_students_table():
+    output = parse(SpectrometerModel.multiSkanSkyHigh, WESSELS.read_bytes(), WESSELS.name)
+    assert output.metadata.device.equipment_serial_number == "1530-00516C"
+    wells = _absorbance(output)
+    rows = list(openpyxl.load_workbook(WESSELS, read_only=True)["Absorbance results"].values)
+    header = rows[0]
+    assert header[0] == "Time_min"
+    for column, well in enumerate(header[1:], start=1):
+        times, values = wells[str(well).replace(" ", "")]
+        table = [row[column] for row in rows[1:] if row[0] is not None]
+        assert values[: len(table)] == table
+        # The raw sheet keeps the real per-well scan offset; the table is nominal.
+        nominal = [row[0] * 60 for row in rows[1:] if row[0] is not None]
+        assert all(-1e-6 <= t - n < 6 for t, n in zip(times, nominal, strict=False))
