@@ -21,6 +21,12 @@ class Manufacturer(str, Enum):
     TECAN = "Tecan"
     MOLECULAR_DEVICES = "Molecular Devices"
     AGILENT_BIOTEK = "Agilent BioTek"
+    BECKMAN_COULTER = "Beckman Coulter"
+    BIOLOG = "Biolog"
+    MESO_SCALE_DISCOVERY = "Meso Scale Discovery"
+    PERKIN_ELMER = "PerkinElmer"
+    REVVITY = "Revvity"
+    UNCHAINED_LABS = "Unchained Labs"
     OTHER = "Other"
 
 
